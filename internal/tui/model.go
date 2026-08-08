@@ -30,13 +30,14 @@ const (
 	modeChecks
 	modeHelp
 	modeConfirm
+	modePicker
 	modeError // fatal, non-recoverable (gh missing / not authed)
 )
 
 // item is one visible, categorized PR row in the flat navigation list.
 type item struct {
 	pr  model.PullRequest
-	cat model.Category
+	cat string // category key
 }
 
 // confirmKind selects which destructive action a confirm modal guards.
@@ -88,6 +89,7 @@ type Model struct {
 	mode    mode
 	checks  checksState
 	confirm confirmState
+	picker  pickerState
 	toast   toastState
 
 	width, height int
@@ -105,6 +107,14 @@ type checksState struct {
 type toastState struct {
 	text string
 	at   time.Time
+}
+
+type pickerState struct {
+	number int  // PR being categorized
+	sel    int  // selected row in the picker list
+	naming bool // creating a new category (name input active)
+	input  textinput.Model
+	err    string
 }
 
 // --- messages ---

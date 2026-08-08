@@ -10,30 +10,39 @@ const (
 	footerHeight = 2 // horizontal rule + keymap hint line
 )
 
-// categoryOf returns the user's personal category for a PR (default Active).
-func (m Model) categoryOf(p model.PullRequest) model.Category {
+// categories is the ordered category list for the current repo: built-ins first,
+// then the user's custom categories.
+func (m Model) categories() []model.Category {
+	return m.store.Categories(m.repo.Key)
+}
+
+// categoryOf returns the saved category key for a PR (default "active").
+func (m Model) categoryOf(p model.PullRequest) string {
 	return m.store.CategoryFor(m.repo.Key, p.Number)
 }
 
 // rebuild recomputes the visible, categorized, sorted flat list and restores
 // selection by PR number (stable across refreshes and filtering).
 func (m *Model) rebuild() {
-	cats := model.AllCategories()
+	cats := m.categories()
 	items := make([]item, 0, len(m.prs))
 	for _, cat := range cats {
+		if cat.Key == "done" { // DONE isn't shown for open PRs
+			continue
+		}
 		var group []model.PullRequest
 		for _, p := range m.prs {
 			if !m.filter.Match(p) {
 				continue
 			}
-			if m.categoryOf(p) != cat {
+			if m.categoryOf(p) != cat.Key {
 				continue
 			}
 			group = append(group, p)
 		}
 		model.SortPRs(group)
 		for i := range group {
-			items = append(items, item{pr: group[i], cat: cat})
+			items = append(items, item{pr: group[i], cat: cat.Key})
 		}
 	}
 	m.items = items
@@ -81,24 +90,37 @@ func (m *Model) moveSelection(delta int) {
 	m.ensureVisible()
 }
 
-// moveToCategory moves the selection cursor to the first item of a category.
-func (m *Model) moveToCategory(cat model.Category) {
-	for i, it := range m.items {
-		if it.cat == cat {
-			m.selNum = m.items[i].pr.Number
-			m.ensureVisible()
+// moveSelectionCategory shifts the selected PR to the previous/next category in
+// the ordered list (used by h/l).
+func (m *Model) moveSelectionCategory(delta int) {
+	p, ok := m.selected()
+	if !ok {
+		return
+	}
+	cats := m.categories()
+	cur := m.categoryOf(p)
+	for i, c := range cats {
+		if c.Key == cur {
+			j := i + delta
+			if j < 0 {
+				j = 0
+			}
+			if j >= len(cats) {
+				j = len(cats) - 1
+			}
+			m.setCategorized(cats[j].Key)
 			return
 		}
 	}
 }
 
-// setCategorized assigns the selected PR to a category and persists it.
-func (m *Model) setCategorized(cat model.Category) {
+// setCategorized assigns the selected PR to a category key and persists it.
+func (m *Model) setCategorized(key string) {
 	p, ok := m.selected()
 	if !ok {
 		return
 	}
-	_ = m.store.SetCategory(m.repo.Key, p.Number, cat)
+	_ = m.store.SetCategory(m.repo.Key, p.Number, key)
 	m.rebuild()
 }
 
@@ -141,11 +163,11 @@ func (m Model) itemStartLine() int {
 		return 0
 	}
 	line := 0
-	prevCat := model.Category(-1)
+	prevCat := ""
 	for i := 0; i <= idx; i++ {
 		it := m.items[i]
 		if it.cat != prevCat {
-			if prevCat != model.Category(-1) {
+			if prevCat != "" {
 				line++ // blank line between sections
 			}
 			line++ // section header

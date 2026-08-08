@@ -84,6 +84,7 @@ works correctly across multiple worktrees of the same repo.
 | `j` `k` / `↑` `↓` | move selection |
 | `1` `2` `3` | set selected PR to **active** / **waiting** / **parked** |
 | `h` `l` / `←` `→` | shift the selected PR to the previous/next category |
+| `C` | categorize — pick a bucket or create a custom one (e.g. "Project A") |
 | `g` `G` | jump to top / bottom |
 | `enter` / `o` | open the selected PR in your browser |
 | `c` | detailed per-check view |
@@ -99,7 +100,8 @@ works correctly across multiple worktrees of the same repo.
 | `q` / `ctrl+c` | quit |
 
 Destructive GitHub actions (`m`, `d`, `u`) always require an explicit confirm.
-They can't fire from a single stray keypress.
+They can't fire from a single stray keypress. `enter`/`o` open a browser tab; if
+you'd rather nothing ever auto-launch a browser, just don't press them.
 
 ## How status is derived
 
@@ -132,27 +134,38 @@ From that it derives, per PR:
 
 ## Categories
 
-Open PRs default to **ACTIVE**. Assign them with `1`/`2`/`3` (or `h`/`l`).
-Categories persist locally per repository. When a PR is merged or closed it
-disappears automatically and its stale category entry is cleaned up.
+Open PRs default to **ACTIVE**. Assign them with `1`/`2`/`3` (or `h`/`l` to
+nudge one bucket at a time). Categories persist locally per repository. When a
+PR is merged or closed it disappears automatically and its stale category entry
+is cleaned up.
 
-## Config / state location
+### Custom categories
 
-`prd` stores personal categories in your OS config directory:
+Beyond the three built-ins (active / waiting / parked) you can make your own —
+e.g. one per project. Press **`C`** on a selected PR to open the category picker:
 
-- **macOS**: `~/Library/Application Support/prd/state.json`
-- **Linux**: `$XDG_CONFIG_HOME/prd/state.json` (default `~/.config/prd/state.json`)
+- `j`/`k` to move, `enter` to assign to the focused bucket
+- `n` (or select **+ new category**) to type a name and create it, then the PR
+  is filed into it
+- `x` deletes a focused custom category (its PRs fall back to active); built-ins
+  can't be deleted
 
-Schema (human-readable, durable):
+Custom categories appear as their own sections (after the built-ins), and `h`/`l`
+cycle through them too.
 
 ```json
 {
-  "version": 1,
+  "version": 2,
   "repos": {
     "github.com/owner/repo": {
-      "28391": "active",
-      "28294": "waiting",
-      "28114": "parked"
+      "prs": {
+        "28391": "active",
+        "28294": "waiting",
+        "28114": "project-a"
+      },
+      "customs": [
+        { "key": "project-a", "title": "Project A" }
+      ]
     }
   }
 }

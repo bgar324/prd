@@ -209,28 +209,50 @@ func eq(a, b []int) bool {
 	return true
 }
 
-func TestCategoryRoundTrip(t *testing.T) {
-	for _, c := range AllCategories() {
-		got, ok := ParseCategory(c.Key())
-		if !ok || got != c {
-			t.Fatalf("round trip failed for %s", c.Key())
-		}
-	}
-	// Unknown falls back to active.
-	if c, ok := ParseCategory("garbage"); ok || c != CategoryActive {
-		t.Fatalf("expected active+!ok for garbage, got %v %v", c, ok)
+func TestCategoryDefaults(t *testing.T) {
+	got := DefaultCategories()
+	if len(got) != 3 || got[0] != CatActive || got[1] != CatWaiting || got[2] != CatParked {
+		t.Fatalf("unexpected defaults: %+v", got)
 	}
 }
 
-func TestCategoryNextPrev(t *testing.T) {
-	if CategoryActive.Next() != CategoryWaiting || CategoryWaiting.Next() != CategoryParked {
-		t.Fatal("next broken")
+func TestCategoryByKey(t *testing.T) {
+	customs := []Category{NewCategory("Project A")}
+	// built-in lookup
+	if c := CategoryByKey(customs, "waiting"); c != CatWaiting {
+		t.Fatalf("want waiting, got %v", c)
 	}
-	if CategoryParked.Prev() != CategoryWaiting || CategoryWaiting.Prev() != CategoryActive {
-		t.Fatal("prev broken")
+	// custom lookup
+	if c := CategoryByKey(customs, "project-a"); c.Key != "project-a" || c.Title != "Project A" {
+		t.Fatalf("custom lookup failed: %+v", c)
 	}
-	// Clamps at the ends.
-	if CategoryActive.Prev() != CategoryActive || CategoryParked.Next() != CategoryParked {
-		t.Fatal("prev/next should clamp")
+	// unknown falls back to active
+	if c := CategoryByKey(customs, "nope"); c != CatActive {
+		t.Fatalf("want active fallback, got %v", c)
+	}
+}
+
+func TestSlug(t *testing.T) {
+	cases := map[string]string{
+		"Project A":   "project-a",
+		"  Spaced  ":  "spaced",
+		"Fix/It Now!": "fix-it-now",
+		"!!!":         "category",
+		"":            "category",
+	}
+	for in, want := range cases {
+		if got := slug(in); got != want {
+			t.Errorf("slug(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestNewCategory(t *testing.T) {
+	c := NewCategory("Project A")
+	if c.IsBuiltin() {
+		t.Fatal("custom should not be builtin")
+	}
+	if !CatActive.IsBuiltin() {
+		t.Fatal("active should be builtin")
 	}
 }

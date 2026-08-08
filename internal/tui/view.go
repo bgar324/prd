@@ -27,6 +27,8 @@ func (m Model) View() string {
 		return m.renderHelp()
 	case modeConfirm:
 		return m.renderConfirm()
+	case modePicker:
+		return m.renderPicker()
 	default:
 		return m.renderDashboard()
 	}
@@ -125,20 +127,25 @@ func (m Model) renderListLines() []string {
 		return []string{metaStyle.Render("  " + msg)}
 	}
 	var lines []string
-	prevCat := model.Category(-1)
+	prevCat := ""
 	selIdx := m.curIdx()
 	for i, it := range m.items {
 		if it.cat != prevCat {
-			if prevCat != model.Category(-1) {
+			if prevCat != "" {
 				lines = append(lines, "")
 			}
-			lines = append(lines, sectStyle.Render(" "+it.cat.Title()))
+			lines = append(lines, sectStyle.Render(" "+m.catTitle(it.cat)))
 			prevCat = it.cat
 		}
 		l1, l2 := m.renderRow(it.pr, i == selIdx)
 		lines = append(lines, l1, l2)
 	}
 	return lines
+}
+
+// catTitle resolves a category key to its display title for the current repo.
+func (m Model) catTitle(key string) string {
+	return model.CategoryByKey(m.store.CustomCategories(m.repo.Key), key).Title
 }
 
 func (m Model) renderRow(p model.PullRequest, selected bool) (string, string) {
@@ -223,7 +230,7 @@ func (m Model) renderFooter() string {
 	}
 	hints := []hint{
 		{"j/k", "move"}, {"1", "active"}, {"2", "waiting"}, {"3", "parked"},
-		{"h/l", "category"}, {"enter", "open"}, {"c", "checks"}, {"v", "detail"},
+		{"h/l", "category"}, {"C", "categorize"}, {"enter", "open"}, {"c", "checks"}, {"v", "detail"},
 		{"r", "refresh"}, {"/", "filter"}, {"?", "help"}, {"q", "quit"},
 	}
 	s := renderHints(hints, m.width)
@@ -335,6 +342,7 @@ func (m Model) renderHelp() string {
 		helpRow("j / k / ↑ / ↓", "move selection"),
 		helpRow("1 / 2 / 3", "set category: active / waiting / parked"),
 		helpRow("h / l / ← / →", "shift selected PR's category"),
+		helpRow("C", "categorize / create custom category (e.g. Project A)"),
 		helpRow("enter / o", "open PR in browser"),
 		helpRow("c", "detailed checks view"),
 		helpRow("v", "PR detail panel"),
@@ -389,6 +397,42 @@ func (m Model) renderConfirm() string {
 	}
 	if cf.err != "" {
 		rows = append(rows, "", errStyle.Render("  "+cf.err))
+	}
+	return m.placeModal(rows)
+}
+
+func (m Model) renderPicker() string {
+	title := titleStyle.Render(fmt.Sprintf("CATEGORIZE — #%d", m.picker.number))
+	rows := []string{title, ""}
+	priselected := m.picker.sel
+	rowsList := m.pickerRows()
+	for i, r := range rowsList {
+		marker := "  "
+		if i == priselected {
+			marker = selGlyph.Render("❯")
+		}
+		var label string
+		if r.newCat {
+			label = keyStyle.Render("+ new category")
+		} else {
+			label = lipgloss.NewStyle().Foreground(lipgloss.Color(cText)).Render(r.cat.Title)
+			if r.current {
+				label += " " + okStyle.Render("(current)")
+			}
+			if !r.cat.IsBuiltin() {
+				label += " " + hintDim.Render("· custom")
+			}
+		}
+		rows = append(rows, marker+" "+label)
+	}
+	if m.picker.naming {
+		rows = append(rows, "", "  "+keyStyle.Render("name:")+" "+m.picker.input.View())
+		rows = append(rows, footStyle.Render("  enter create+assign · esc back"))
+	} else {
+		rows = append(rows, "", footStyle.Render("  j/k move · enter assign · n new · x delete custom · esc cancel"))
+	}
+	if m.picker.err != "" {
+		rows = append(rows, "", errStyle.Render("  "+m.picker.err))
 	}
 	return m.placeModal(rows)
 }

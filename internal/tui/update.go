@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/bgar324/prd/internal/ghclient"
@@ -115,8 +116,12 @@ func (m Model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	// Global quit works everywhere except inside a text input.
-	if m.mode != modeFilter && isQuit(k) {
+	// ctrl+c quits everywhere; plain 'q' only quits from the dashboard (in
+	// modals it closes the modal instead).
+	if k.String() == "ctrl+c" {
+		return m, tea.Quit
+	}
+	if m.mode == modeDashboard && k.String() == "q" {
 		return m, tea.Quit
 	}
 
@@ -131,6 +136,8 @@ func (m Model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.checksKey(k)
 	case modeConfirm:
 		return m.confirmKey(k)
+	case modePicker:
+		return m.pickerKey(k)
 	default:
 		return m.dashboardKey(k)
 	}
@@ -154,19 +161,17 @@ func (m Model) dashboardKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "g":
 		m.moveSelection(-len(m.items))
 	case "1":
-		m.setCategorized(model.CategoryActive)
+		m.setCategorized("active")
 	case "2":
-		m.setCategorized(model.CategoryWaiting)
+		m.setCategorized("waiting")
 	case "3":
-		m.setCategorized(model.CategoryParked)
+		m.setCategorized("parked")
 	case "h", "left":
-		if p, ok := m.selected(); ok {
-			m.setCategorized(m.categoryOf(p).Prev())
-		}
+		m.moveSelectionCategory(-1)
 	case "l", "right":
-		if p, ok := m.selected(); ok {
-			m.setCategorized(m.categoryOf(p).Next())
-		}
+		m.moveSelectionCategory(1)
+	case "C":
+		return m.openPicker()
 	case "r":
 		if !m.refreshing {
 			m.refreshing = true
@@ -457,4 +462,124 @@ func firstFailedOrZero(chs []model.Check) int {
 		}
 	}
 	return 0
+}
+
+// --- category picker ---
+
+// pickerRows returns the rows shown in the picker: every available category
+// (built-ins + customs) plus a trailing "+ new category" entry.
+func (m Model) pickerRows() []pickerRow {
+	cats := m.categories()
+	rows := make([]pickerRow, 0, len(cats)+1)
+	cur := ""
+	if p, ok := m.selected(); ok {
+		cur = m.categoryOf(p)
+	} else if m.picker.number != 0 {
+		cur = m.store.CategoryFor(m.repo.Key, m.picker.number)
+	}
+	for _, c := range cats {
+		if c.Key == "done" {
+			continue
+		}
+		rows = append(rows, pickerRow{cat: c, current: c.Key == cur})
+	}
+	rows = append(rows, pickerRow{newCat: true})
+	return rows
+}
+
+type pickerRow struct {
+	cat     model.Category
+	current bool
+	newCat  bool
+}
+
+func (m Model) openPicker() (tea.Model, tea.Cmd) {
+	p, ok := m.selected()
+	if !ok {
+		return m, nil
+	}
+	ti := textinput.New()
+	ti.Prompt = ""
+	ti.CharLimit = 40
+	ti.Placeholder = "category name"
+	m.picker = pickerState{number: p.Number, input: ti}
+	m.mode = modePicker
+	return m, nil
+}
+
+func (m Model) pickerKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
+	// Naming sub-mode captures all input.
+	if m.picker.naming {
+		return m.pickerNamingKey(k)
+	}
+	rows := m.pickerRows()
+	switch k.String() {
+	case "esc", "q":
+		m.mode = modeDashboard
+	case "j", "down":
+		if m.picker.sel < len(rows)-1 {
+			m.picker.sel++
+		}
+	case "k", "up":
+		if m.picker.sel > 0 {
+			m.picker.sel--
+		}
+	case "enter":
+		if m.picker.sel >= 0 && m.picker.sel < len(rows) {
+			row := rows[m.picker.sel]
+			if row.newCat {
+				m.picker.naming = true
+				m.picker.err = ""
+				m.picker.input.Reset()
+				m.picker.input.Focus()
+				return m, m.picker.input.Cursor.BlinkCmd()
+			}
+			_ = m.store.SetCategory(m.repo.Key, m.picker.number, row.cat.Key)
+			m.mode = modeDashboard
+			m.rebuild()
+		}
+	case "n":
+		m.picker.naming = true
+		m.picker.input.Reset()
+		m.picker.input.Focus()
+		return m, m.picker.input.Cursor.BlinkCmd()
+	case "x":
+		// delete the focused custom category (members fall back to active)
+		if m.picker.sel >= 0 && m.picker.sel < len(rows) {
+			row := rows[m.picker.sel]
+			if !row.newCat && !row.cat.IsBuiltin() {
+				_ = m.store.DeleteCustomCategory(m.repo.Key, row.cat.Key)
+				m.picker.err = ""
+				if m.picker.sel > 0 {
+					m.picker.sel--
+				}
+				m.rebuild()
+			}
+		}
+	}
+	return m, nil
+}
+
+func (m Model) pickerNamingKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch k.String() {
+	case "esc":
+		m.picker.naming = false
+		m.picker.input.Blur()
+		return m, nil
+	case "enter":
+		name := m.picker.input.Value()
+		c, err := m.store.AddCustomCategory(m.repo.Key, name)
+		if err != nil {
+			m.picker.err = err.Error()
+			return m, nil
+		}
+		_ = m.store.SetCategory(m.repo.Key, m.picker.number, c.Key)
+		m.picker.naming = false
+		m.mode = modeDashboard
+		m.rebuild()
+		return m, nil
+	}
+	var cmd tea.Cmd
+	m.picker.input, cmd = m.picker.input.Update(k)
+	return m, cmd
 }
