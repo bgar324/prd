@@ -1,0 +1,14 @@
+# Binaries
+/prd
+/dist/
+
+# Test / coverage
+*.out
+coverage.txt
+
+# OS / editor
+.DS_Store
+Thumbs.db
+*.swp
+.idea/
+.vscode/
