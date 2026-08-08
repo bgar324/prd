@@ -496,6 +496,7 @@ type pickerRow struct {
 func (m Model) openPicker() (tea.Model, tea.Cmd) {
 	p, ok := m.selected()
 	if !ok {
+		m.toast = toastState{text: "no PR selected — j/k onto a PR first", at: time.Now()}
 		return m, nil
 	}
 	ti := textinput.New()
