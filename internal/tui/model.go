@@ -70,10 +70,11 @@ type Model struct {
 	user   string
 
 	// data
-	prs    []model.PullRequest
-	items  []item
-	selNum int // PR number to preserve selection across refreshes/filter
-	offset int // vertical scroll offset of the list
+	prs       []model.PullRequest
+	items     []item
+	selNum    int             // PR number to preserve selection across refreshes/filter
+	offset    int             // vertical scroll offset of the list
+	collapsed map[string]bool // group key -> collapsed for this session
 
 	// refresh
 	refreshing  bool
@@ -110,11 +111,13 @@ type toastState struct {
 }
 
 type pickerState struct {
-	number int  // PR being categorized
-	sel    int  // selected row in the picker list
-	naming bool // creating a new category (name input active)
-	input  textinput.Model
-	err    string
+	number    int  // PR being categorized; zero when only managing groups
+	sel       int  // selected row in the picker list
+	editing   bool // group name input active
+	renameKey string
+	deleteKey string
+	input     textinput.Model
+	err       string
 }
 
 // --- messages ---

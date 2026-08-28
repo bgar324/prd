@@ -10,8 +10,7 @@ const (
 	footerHeight = 2 // horizontal rule + keymap hint line
 )
 
-// categories is the ordered category list for the current repo: built-ins first,
-// then the user's custom categories.
+// categories is the ordered group list for the current repository.
 func (m Model) categories() []model.Category {
 	return m.store.Categories(m.repo.Key)
 }
@@ -21,32 +20,31 @@ func (m Model) categoryOf(p model.PullRequest) string {
 	return m.store.CategoryFor(m.repo.Key, p.Number)
 }
 
-// rebuild recomputes the visible, categorized, sorted flat list and restores
-// selection by PR number (stable across refreshes and filtering).
+// rebuild recomputes the visible, grouped, sorted flat list and restores
+// selection by PR number. Collapsed groups remain rendered as headers.
 func (m *Model) rebuild() {
-	cats := m.categories()
-	items := make([]item, 0, len(m.prs))
-	for _, cat := range cats {
-		if cat.Key == "done" { // DONE isn't shown for open PRs
+	groups := make(map[string][]model.PullRequest)
+	for _, p := range m.prs {
+		if !m.filter.Match(p) {
 			continue
 		}
-		var group []model.PullRequest
-		for _, p := range m.prs {
-			if !m.filter.Match(p) {
-				continue
-			}
-			if m.categoryOf(p) != cat.Key {
-				continue
-			}
-			group = append(group, p)
+		key := m.categoryOf(p)
+		if !m.collapsed[key] {
+			groups[key] = append(groups[key], p)
 		}
+	}
+	items := make([]item, 0, len(m.prs))
+	for _, cat := range m.categories() {
+		group := groups[cat.Key]
 		model.SortPRs(group)
 		for i := range group {
 			items = append(items, item{pr: group[i], cat: cat.Key})
 		}
 	}
 	m.items = items
-	if len(m.items) > 0 && m.curIdx() < 0 {
+	if len(m.items) == 0 {
+		m.selNum = 0
+	} else if m.curIdx() < 0 {
 		m.selNum = m.items[0].pr.Number
 	}
 	m.ensureVisible()
@@ -124,6 +122,13 @@ func (m *Model) setCategorized(key string) {
 	m.rebuild()
 }
 
+func (m *Model) setCategorizedAt(index int) {
+	cats := m.categories()
+	if index >= 0 && index < len(cats) {
+		m.setCategorized(cats[index].Key)
+	}
+}
+
 // contentHeight is the number of terminal rows available for the PR list.
 func (m Model) contentHeight() int {
 	h := m.height - headerHeight - footerHeight
@@ -154,29 +159,28 @@ func (m *Model) ensureVisible() {
 	}
 }
 
-// itemStartLine computes the rendered-line index of the selected item's first
-// line, mirroring the renderer's layout (section header + blank separator +
-// two lines per item).
+// itemStartLine computes the selected row's rendered-line index.
 func (m Model) itemStartLine() int {
-	idx := m.curIdx()
-	if idx < 0 {
+	selected := m.curIdx()
+	if selected < 0 {
 		return 0
 	}
-	line := 0
-	prevCat := ""
-	for i := 0; i <= idx; i++ {
-		it := m.items[i]
-		if it.cat != prevCat {
-			if prevCat != "" {
-				line++ // blank line between sections
+	line, itemIndex := 0, 0
+	for categoryIndex, cat := range m.categories() {
+		if categoryIndex > 0 {
+			line++ // blank line between groups
+		}
+		line++ // group header
+		if m.collapsed[cat.Key] {
+			continue
+		}
+		for itemIndex < len(m.items) && m.items[itemIndex].cat == cat.Key {
+			if itemIndex == selected {
+				return line
 			}
-			line++ // section header
-			prevCat = it.cat
+			line += 2
+			itemIndex++
 		}
-		if i == idx {
-			return line
-		}
-		line += 2 // item row (title + status)
 	}
-	return line
+	return 0
 }

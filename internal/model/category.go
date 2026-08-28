@@ -5,15 +5,13 @@ import (
 	"strings"
 )
 
-// Category is a personal bucket a PR is filed into. The three built-ins are
-// always present; users can add arbitrary custom categories (e.g. "Project A")
-// per repository. Identity is the stable Key; Title is what renders.
+// Category is a personal PR group. Key is stable identity; Title is editable.
 type Category struct {
 	Key   string
 	Title string
 }
 
-// Built-in categories. Keys are stable and must never change.
+// Default groups seed repositories that have not been customized yet.
 var (
 	CatActive  = Category{Key: "active", Title: "ACTIVE"}
 	CatWaiting = Category{Key: "waiting", Title: "WAITING"}
@@ -21,13 +19,13 @@ var (
 	CatDone    = Category{Key: "done", Title: "DONE"}
 )
 
-// DefaultCategories is the always-present ordered set shown first.
+// DefaultCategories returns the initial ordered group set.
 func DefaultCategories() []Category {
 	return []Category{CatActive, CatWaiting, CatParked}
 }
 
-// IsBuiltin reports whether a key is one of the reserved built-ins.
-func (c Category) IsBuiltin() bool {
+// IsDefault reports whether a key belongs to the initial group set.
+func (c Category) IsDefault() bool {
 	switch c.Key {
 	case "active", "waiting", "parked", "done":
 		return true
@@ -35,27 +33,10 @@ func (c Category) IsBuiltin() bool {
 	return false
 }
 
-// NewCategory creates a custom category from a display title, deriving a stable
-// slug key. Duplicate titles yield the same key (deduped by the store).
+// NewCategory creates a group from a display title, deriving a slug key.
 func NewCategory(title string) Category {
 	title = strings.TrimSpace(title)
 	return Category{Key: slug(title), Title: title}
-}
-
-// CategoryByKey looks up a category among built-ins + customs by key. Falls back
-// to Active when unknown (e.g. a stale entry for a since-deleted custom).
-func CategoryByKey(customs []Category, key string) Category {
-	for _, c := range DefaultCategories() {
-		if c.Key == key {
-			return c
-		}
-	}
-	for _, c := range customs {
-		if c.Key == key {
-			return c
-		}
-	}
-	return CatActive
 }
 
 var nonAlnum = regexp.MustCompile(`[^a-z0-9]+`)

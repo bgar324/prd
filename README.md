@@ -3,40 +3,36 @@
 A lightweight, continuously-updating terminal dashboard for the GitHub pull
 requests you care about. Built to live in a terminal tab all day.
 
-<p align="center"><em>prd running against a real repo</em></p>
+<p align="center"><em>Dashboard recreation</em></p>
 
-```
- PRD — lindy-ai/lindy                                                                refreshed 7s ago
-
- ACTIVE
-
- ❯ #28391  Guardrail select not updating
-            ✓ CI     ✓ approved     ✓ mergeable        GREEN
-
-   #28372  Fix personal MCP migration
-            ◷ CI     ✓ approved     ✓ mergeable        RUNNING
-
+```text
+PRD — lindy-ai/lindy                                                                          refreshed 7s ago
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ ▾ ACTIVE (3)
    #28351  Integration account picker
-            ✕ CI     ✓ approved     ✓ mergeable        CI FAIL
+           ✕ failing   ✓ approved   ✓ mergeable   CI FAIL
+   #28372  Fix personal MCP migration
+           ◷ running   ✓ approved   ✓ mergeable   RUNNING
+ ❯ #28391  Guardrail select not updating
+           ✓ passing   ✓ approved   ✓ mergeable   GREEN
 
- WAITING
+ ▸ WAITING (1)
 
-   #28294  New Home cleanup
-            ✓ CI     ◷ review       ✓ mergeable        REVIEW
-
- PARKED
-
+ ▾ PARKED (1)
    #28114  Integration refactor
-            ✓ CI     — draft        —                  DRAFT
+           — no checks   — no review   — draft   DRAFT
 
-──────────────────────────────────────────────────────────────────────────────────
- j/k move · 1 active · 2 waiting · 3 parked · h/l category · enter open · c checks · v detail · r refresh · / filter · ?…
+
+
+
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+j/k move · 1-3 group · h/l shift group · C groups · enter open · c checks · v detail · r refresh · / filter ·…
 ```
 
 `prd` uses the installed **GitHub CLI (`gh`)** as its only GitHub transport and
 auth layer — it never touches credentials, OAuth, or the GitHub API directly. It
-keeps your personal organization (which PR is ACTIVE / WAITING / PARKED) in a
-small local JSON file, keyed per repository.
+keeps your personal organization (which PR belongs to which group) in a small
+local JSON file, keyed per repository.
 
 ## Prerequisites
 
@@ -82,9 +78,9 @@ works correctly across multiple worktrees of the same repo.
 | Key | Action |
 | --- | --- |
 | `j` `k` / `↑` `↓` | move selection |
-| `1` `2` `3` | set selected PR to **active** / **waiting** / **parked** |
-| `h` `l` / `←` `→` | shift the selected PR to the previous/next category |
-| `C` | categorize — pick a bucket or create a custom one (e.g. "Project A") |
+| `1` `2` `3` | assign the selected PR to the first / second / third group |
+| `h` `l` / `←` `→` | shift the selected PR to the previous/next group |
+| `C` | assign and manage groups |
 | `g` `G` | jump to top / bottom |
 | `enter` / `o` | open the selected PR in your browser |
 | `c` | detailed per-check view |
@@ -105,7 +101,7 @@ you'd rather nothing ever auto-launch a browser, just don't press them.
 
 ## How status is derived
 
-`prd` keeps **GitHub state** and **your personal categories** strictly separate.
+`prd` keeps **GitHub state** and **your personal groups** strictly separate.
 Each refresh is a single batched `gh pr list --json …` call that pulls everything
 (number, title, draft, review decision, mergeable, merge state, the full status
 check rollup, labels, reviewers, …) — never one call per PR.
@@ -132,30 +128,46 @@ From that it derives, per PR:
 
 `c` opens an on-demand `gh pr checks` view per selected PR for individual checks.
 
-## Categories
+## Groups
 
-Open PRs default to **ACTIVE**. Assign them with `1`/`2`/`3` (or `h`/`l` to
-nudge one bucket at a time). Categories persist locally per repository. When a
-PR is merged or closed it disappears automatically and its stale category entry
-is cleaned up.
+Open PRs start in the first group. A repository begins with **ACTIVE**,
+**WAITING**, and **PARKED**, but those defaults are ordinary groups: they can be
+renamed, moved, collapsed, or deleted. At least one group must remain.
 
-### Custom categories
+Press **`C`** to assign the selected PR or manage the group list:
 
-Beyond the three built-ins (active / waiting / parked) you can make your own —
-e.g. one per project. Press **`C`** on a selected PR to open the category picker:
+- `j`/`k` selects a group; `enter` assigns the selected PR
+- `space` collapses or expands a group
+- `J`/`K` moves a group down or up
+- `r` renames the focused group
+- `n` creates a group
+- `x` deletes a group after confirmation; its PRs move to the first remaining
+  group
 
-- `j`/`k` to move, `enter` to assign to the focused bucket
-- `n` (or select **+ new category**) to type a name and create it, then the PR
-  is filed into it
-- `x` deletes a focused custom category (its PRs fall back to active); built-ins
-  can't be deleted
+<p align="center"><em>Group manager recreation</em></p>
 
-Custom categories appear as their own sections (after the built-ins), and `h`/`l`
-cycle through them too.
+```text
+╭─────────────────────────────────────────────────────────╮
+│ GROUPS — ASSIGN #28391                                  │
+│                                                         │
+│ ❯ ▾ NOW (3) (current)                                   │
+│    ▸ WAITING (1)                                        │
+│    ▾ PARKED (0)                                         │
+│    ▾ Project A (1)                                      │
+│    + new group                                          │
+│                                                         │
+│   j/k select · J/K move · space collapse · enter assign │
+│   r rename · n new · x delete · esc close               │
+╰─────────────────────────────────────────────────────────╯
+```
+
+The manager still opens when every group is collapsed. Group order, names, and
+assignments persist per repository; collapse state lasts for the current
+session.
 
 ```json
 {
-  "version": 2,
+  "version": 3,
   "repos": {
     "github.com/owner/repo": {
       "prs": {
@@ -165,7 +177,9 @@ cycle through them too.
       },
       "customs": [
         { "key": "project-a", "title": "Project A" }
-      ]
+      ],
+      "order": ["active", "project-a", "waiting", "parked"],
+      "titles": { "active": "NOW" }
     }
   }
 }

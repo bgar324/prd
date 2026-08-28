@@ -161,11 +161,11 @@ func (m Model) dashboardKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "g":
 		m.moveSelection(-len(m.items))
 	case "1":
-		m.setCategorized("active")
+		m.setCategorizedAt(0)
 	case "2":
-		m.setCategorized("waiting")
+		m.setCategorizedAt(1)
 	case "3":
-		m.setCategorized("parked")
+		m.setCategorizedAt(2)
 	case "h", "left":
 		m.moveSelectionCategory(-1)
 	case "l", "right":
@@ -464,24 +464,17 @@ func firstFailedOrZero(chs []model.Check) int {
 	return 0
 }
 
-// --- category picker ---
+// --- group picker / manager ---
 
-// pickerRows returns the rows shown in the picker: every available category
-// (built-ins + customs) plus a trailing "+ new category" entry.
 func (m Model) pickerRows() []pickerRow {
 	cats := m.categories()
 	rows := make([]pickerRow, 0, len(cats)+1)
-	cur := ""
-	if p, ok := m.selected(); ok {
-		cur = m.categoryOf(p)
-	} else if m.picker.number != 0 {
-		cur = m.store.CategoryFor(m.repo.Key, m.picker.number)
+	current := ""
+	if m.picker.number != 0 {
+		current = m.store.CategoryFor(m.repo.Key, m.picker.number)
 	}
 	for _, c := range cats {
-		if c.Key == "done" {
-			continue
-		}
-		rows = append(rows, pickerRow{cat: c, current: c.Key == cur})
+		rows = append(rows, pickerRow{cat: c, current: c.Key == current})
 	}
 	rows = append(rows, pickerRow{newCat: true})
 	return rows
@@ -494,25 +487,54 @@ type pickerRow struct {
 }
 
 func (m Model) openPicker() (tea.Model, tea.Cmd) {
-	p, ok := m.selected()
-	if !ok {
-		m.toast = toastState{text: "no PR selected — j/k onto a PR first", at: time.Now()}
+	if !m.ready {
 		return m, nil
 	}
 	ti := textinput.New()
 	ti.Prompt = ""
 	ti.CharLimit = 40
-	ti.Placeholder = "category name"
-	m.picker = pickerState{number: p.Number, input: ti}
+	ti.Placeholder = "group name"
+
+	number, selectedRow := 0, 0
+	if p, ok := m.selected(); ok {
+		number = p.Number
+		current := m.categoryOf(p)
+		for i, c := range m.categories() {
+			if c.Key == current {
+				selectedRow = i
+				break
+			}
+		}
+	}
+	m.picker = pickerState{number: number, sel: selectedRow, input: ti}
 	m.mode = modePicker
 	return m, nil
 }
 
 func (m Model) pickerKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
-	// Naming sub-mode captures all input.
-	if m.picker.naming {
-		return m.pickerNamingKey(k)
+	if m.picker.editing {
+		return m.pickerEditingKey(k)
 	}
+	if m.picker.deleteKey != "" {
+		switch k.String() {
+		case "y", "enter":
+			key := m.picker.deleteKey
+			m.picker.deleteKey = ""
+			if err := m.store.DeleteCategory(m.repo.Key, key); err != nil {
+				m.picker.err = err.Error()
+				return m, nil
+			}
+			delete(m.collapsed, key)
+			if last := len(m.categories()) - 1; m.picker.sel > last {
+				m.picker.sel = last
+			}
+			m.rebuild()
+		case "n", "esc", "q":
+			m.picker.deleteKey = ""
+		}
+		return m, nil
+	}
+
 	rows := m.pickerRows()
 	switch k.String() {
 	case "esc", "q":
@@ -525,58 +547,122 @@ func (m Model) pickerKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if m.picker.sel > 0 {
 			m.picker.sel--
 		}
+	case "J":
+		if m.picker.sel < len(rows)-2 {
+			row := rows[m.picker.sel]
+			if err := m.store.MoveCategory(m.repo.Key, row.cat.Key, 1); err != nil {
+				m.picker.err = err.Error()
+			} else {
+				m.picker.sel++
+				m.rebuild()
+			}
+		}
+	case "K":
+		if m.picker.sel > 0 && m.picker.sel < len(rows)-1 {
+			row := rows[m.picker.sel]
+			if err := m.store.MoveCategory(m.repo.Key, row.cat.Key, -1); err != nil {
+				m.picker.err = err.Error()
+			} else {
+				m.picker.sel--
+				m.rebuild()
+			}
+		}
 	case "enter":
 		if m.picker.sel >= 0 && m.picker.sel < len(rows) {
 			row := rows[m.picker.sel]
 			if row.newCat {
-				m.picker.naming = true
+				m.picker.editing = true
+				m.picker.renameKey = ""
 				m.picker.err = ""
 				m.picker.input.Reset()
 				m.picker.input.Focus()
 				return m, m.picker.input.Cursor.BlinkCmd()
 			}
-			_ = m.store.SetCategory(m.repo.Key, m.picker.number, row.cat.Key)
-			m.mode = modeDashboard
-			m.rebuild()
+			if m.picker.number != 0 {
+				if err := m.store.SetCategory(m.repo.Key, m.picker.number, row.cat.Key); err != nil {
+					m.picker.err = err.Error()
+					return m, nil
+				}
+				m.mode = modeDashboard
+				m.rebuild()
+			}
 		}
 	case "n":
-		m.picker.naming = true
+		m.picker.editing = true
+		m.picker.renameKey = ""
+		m.picker.err = ""
 		m.picker.input.Reset()
 		m.picker.input.Focus()
 		return m, m.picker.input.Cursor.BlinkCmd()
-	case "x":
-		// delete the focused custom category (members fall back to active)
-		if m.picker.sel >= 0 && m.picker.sel < len(rows) {
+	case "r":
+		if m.picker.sel >= 0 && m.picker.sel < len(rows)-1 {
 			row := rows[m.picker.sel]
-			if !row.newCat && !row.cat.IsBuiltin() {
-				_ = m.store.DeleteCustomCategory(m.repo.Key, row.cat.Key)
+			m.picker.editing = true
+			m.picker.renameKey = row.cat.Key
+			m.picker.err = ""
+			m.picker.input.SetValue(row.cat.Title)
+			m.picker.input.CursorEnd()
+			m.picker.input.Focus()
+			return m, m.picker.input.Cursor.BlinkCmd()
+		}
+	case "x":
+		if m.picker.sel >= 0 && m.picker.sel < len(rows)-1 {
+			if len(rows) == 2 {
+				m.picker.err = "at least one group is required"
+			} else {
 				m.picker.err = ""
-				if m.picker.sel > 0 {
-					m.picker.sel--
-				}
-				m.rebuild()
+				m.picker.deleteKey = rows[m.picker.sel].cat.Key
 			}
+		}
+	case " ":
+		if m.picker.sel >= 0 && m.picker.sel < len(rows)-1 {
+			if m.collapsed == nil {
+				m.collapsed = map[string]bool{}
+			}
+			key := rows[m.picker.sel].cat.Key
+			m.collapsed[key] = !m.collapsed[key]
+			m.rebuild()
 		}
 	}
 	return m, nil
 }
 
-func (m Model) pickerNamingKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (m Model) pickerEditingKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch k.String() {
 	case "esc":
-		m.picker.naming = false
+		m.picker.editing = false
+		m.picker.renameKey = ""
 		m.picker.input.Blur()
 		return m, nil
 	case "enter":
 		name := m.picker.input.Value()
-		c, err := m.store.AddCustomCategory(m.repo.Key, name)
+		if m.picker.renameKey != "" {
+			if err := m.store.RenameCategory(m.repo.Key, m.picker.renameKey, name); err != nil {
+				m.picker.err = err.Error()
+				return m, nil
+			}
+			m.picker.editing = false
+			m.picker.renameKey = ""
+			m.picker.input.Blur()
+			m.rebuild()
+			return m, nil
+		}
+		c, err := m.store.AddCategory(m.repo.Key, name)
 		if err != nil {
 			m.picker.err = err.Error()
 			return m, nil
 		}
-		_ = m.store.SetCategory(m.repo.Key, m.picker.number, c.Key)
-		m.picker.naming = false
-		m.mode = modeDashboard
+		if m.picker.number != 0 {
+			if err := m.store.SetCategory(m.repo.Key, m.picker.number, c.Key); err != nil {
+				m.picker.err = err.Error()
+				return m, nil
+			}
+			m.mode = modeDashboard
+		} else {
+			m.picker.editing = false
+			m.picker.sel = len(m.categories()) - 1
+			m.picker.input.Blur()
+		}
 		m.rebuild()
 		return m, nil
 	}

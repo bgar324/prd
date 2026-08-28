@@ -73,51 +73,76 @@ func TestMigratesLegacyV01(t *testing.T) {
 	}
 }
 
-func TestCustomCategories(t *testing.T) {
-	s, _ := Load(tempState(t))
+func TestGroupManagementPersists(t *testing.T) {
+	path := tempState(t)
+	s, _ := Load(path)
 	repo := "github.com/o/r"
 
-	c, err := s.AddCustomCategory(repo, "Project A")
+	project, err := s.AddCategory(repo, "Project A")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Key != "project-a" || c.Title != "Project A" {
-		t.Fatalf("unexpected category: %+v", c)
+	if same, err := s.AddCategory(repo, "project a"); err != nil || same.Key != project.Key {
+		t.Fatalf("duplicate add = %+v, %v", same, err)
 	}
-	// Idempotent: same title returns the same key, no duplicate.
-	c2, _ := s.AddCustomCategory(repo, "Project A")
-	if c2.Key != c.Key {
-		t.Fatalf("expected idempotent add, got %+v", c2)
-	}
-	cats := s.Categories(repo)
-	// 3 built-ins + 1 custom
-	if len(cats) != 4 || cats[3].Key != "project-a" {
-		t.Fatalf("categories: %+v", cats)
-	}
-
-	if err := s.SetCategory(repo, 5, "project-a"); err != nil {
+	if err := s.SetCategory(repo, 6, "waiting"); err != nil {
 		t.Fatal(err)
 	}
-	if got := s.CategoryFor(repo, 5); got != "project-a" {
-		t.Fatalf("want project-a, got %q", got)
-	}
-
-	// Deleting reassigns members back to active.
-	if err := s.DeleteCustomCategory(repo, "project-a"); err != nil {
+	if err := s.RenameCategory(repo, "waiting", "IN REVIEW"); err != nil {
 		t.Fatal(err)
 	}
-	if got := s.CategoryFor(repo, 5); got != "active" {
-		t.Fatalf("after delete want active, got %q", got)
+	if got := s.CategoryFor(repo, 6); got != "waiting" {
+		t.Fatalf("rename changed stable group key to %q", got)
 	}
-	if len(s.Categories(repo)) != 3 {
-		t.Fatalf("custom should be gone, got %+v", s.Categories(repo))
+	if err := s.MoveCategory(repo, project.Key, -1); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetCategory(repo, 5, "active"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteCategory(repo, "active"); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.CategoryFor(repo, 5); got != "waiting" {
+		t.Fatalf("deleted group's PR should move to waiting, got %q", got)
+	}
+
+	reloaded, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cats := reloaded.Categories(repo)
+	if len(cats) != 3 ||
+		cats[0].Key != "waiting" || cats[0].Title != "IN REVIEW" ||
+		cats[1].Key != project.Key || cats[2].Key != "parked" {
+		t.Fatalf("unexpected persisted groups: %+v", cats)
+	}
+	if got := reloaded.CategoryFor(repo, 6); got != "waiting" {
+		t.Fatalf("renamed group assignment did not persist: %q", got)
+	}
+
+	if err := reloaded.DeleteCategory(repo, "waiting"); err != nil {
+		t.Fatal(err)
+	}
+	if err := reloaded.DeleteCategory(repo, project.Key); err != nil {
+		t.Fatal(err)
+	}
+	if err := reloaded.DeleteCategory(repo, "parked"); err == nil {
+		t.Fatal("expected final group deletion to be rejected")
 	}
 }
 
-func TestCannotCreateBuiltin(t *testing.T) {
+func TestGroupNamesAreValidated(t *testing.T) {
 	s, _ := Load(tempState(t))
-	if _, err := s.AddCustomCategory("github.com/o/r", "Active"); err == nil {
-		t.Fatal("expected error creating reserved name")
+	repo := "github.com/o/r"
+	if _, err := s.AddCategory(repo, " "); err == nil {
+		t.Fatal("expected empty group name to be rejected")
+	}
+	if err := s.RenameCategory(repo, "active", "waiting"); err == nil {
+		t.Fatal("expected duplicate group name to be rejected")
+	}
+	if err := s.SetCategory(repo, 1, "missing"); err == nil {
+		t.Fatal("expected unknown group assignment to be rejected")
 	}
 }
 
@@ -125,7 +150,7 @@ func TestSaveProducesStableJSON(t *testing.T) {
 	path := tempState(t)
 	s, _ := Load(path)
 	_ = s.SetCategory("github.com/o/r", 1, "active")
-	_, _ = s.AddCustomCategory("github.com/o/r", "Project A")
+	_, _ = s.AddCategory("github.com/o/r", "Project A")
 	if err := s.Save(); err != nil {
 		t.Fatal(err)
 	}

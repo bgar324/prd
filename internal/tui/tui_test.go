@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -18,6 +19,7 @@ func testModel() Model {
 		cfg:         Config{Refresh: time.Minute},
 		store:       st,
 		repo:        ghclient.Repo{Key: "github.com/o/r", NameWithOwner: "o/r"},
+		ready:       true,
 		mode:        modeDashboard,
 		filterInput: newFilterInput(),
 		width:       120,
@@ -79,10 +81,9 @@ func TestPickerCreatesCustomCategoryAndAssigns(t *testing.T) {
 	}
 }
 
-func TestPickerAssignsExistingBuiltin(t *testing.T) {
+func TestPickerAssignsExistingGroup(t *testing.T) {
 	m := testModel()
-	// sel starts on row 0 (PR 100, active). Move to built-in "parked" (index 2)
-	// and assign.
+	// Move from active to the third group and assign.
 	m = drive(m, keyRunes("C"), keyRunes("j"), keyRunes("j"), keyEnter)
 	if got := m.store.CategoryFor(m.repo.Key, 100); got != "parked" {
 		t.Fatalf("expected parked, got %q", got)
@@ -104,25 +105,57 @@ func TestPickerEscCancels(t *testing.T) {
 	}
 }
 
-func TestPickerDeleteCustomReassignsToActive(t *testing.T) {
+func TestPickerRenamesMovesAndDeletesDefaultGroup(t *testing.T) {
 	m := testModel()
-	// Create "Project A" and assign PR 100.
-	m = drive(m, keyRunes("C"), keyRunes("n"), keyRunes("Project A"), keyEnter)
-	// Open picker again: rows = active, waiting, parked, project-a, +new.
-	// project-a is index 3. Move there and delete with 'x'.
-	m = drive(m, keyRunes("C"), keyRunes("j"), keyRunes("j"), keyRunes("j"), keyRunes("x"))
-	cats := m.store.Categories(m.repo.Key)
-	if len(cats) != 3 {
-		t.Fatalf("custom should be deleted, got %+v", cats)
+	m = drive(m, keyRunes("C"), keyRunes("r"))
+	m.picker.input.SetValue("DOING")
+	m = drive(m, keyEnter)
+	if title := m.catTitle("active"); title != "DOING" {
+		t.Fatalf("renamed title = %q", title)
 	}
-	if got := m.store.CategoryFor(m.repo.Key, 100); got != "active" {
-		t.Fatalf("deleted category's members should fall back to active, got %q", got)
+
+	m = drive(m, keyRunes("J"))
+	cats := m.store.Categories(m.repo.Key)
+	if cats[0].Key != "waiting" || cats[1].Key != "active" {
+		t.Fatalf("default group did not move: %+v", cats)
+	}
+
+	m = drive(m, keyRunes("x"))
+	if len(m.store.Categories(m.repo.Key)) != 3 || m.picker.deleteKey != "active" {
+		t.Fatal("first x should only request deletion confirmation")
+	}
+	m = drive(m, keyRunes("y"))
+	cats = m.store.Categories(m.repo.Key)
+	if len(cats) != 2 || cats[0].Key != "waiting" {
+		t.Fatalf("default group was not deleted: %+v", cats)
+	}
+	if got := m.store.CategoryFor(m.repo.Key, 100); got != "waiting" {
+		t.Fatalf("deleted group's PRs should move to waiting, got %q", got)
+	}
+}
+
+func TestPickerCollapsesAndReopensEmptyDashboard(t *testing.T) {
+	m := testModel()
+	m = drive(m, keyRunes("C"), keyRunes(" "))
+	if !m.collapsed["active"] || len(m.items) != 0 {
+		t.Fatalf("active should be collapsed with no visible PR rows: %+v", m.items)
+	}
+	if view := m.renderDashboard(); !strings.Contains(view, "▸ ACTIVE (2)") {
+		t.Fatalf("collapsed group header missing from dashboard:\n%s", view)
+	}
+	m = drive(m, keyEsc, keyRunes("C"))
+	if m.mode != modePicker || m.picker.number != 0 {
+		t.Fatal("group manager should open without a visible PR")
+	}
+	m = drive(m, keyRunes(" "))
+	if m.collapsed["active"] || len(m.items) != 2 {
+		t.Fatalf("active should expand back to two rows: %+v", m.items)
 	}
 }
 
 func TestMoveSelectionCategoryCyclesThroughCustoms(t *testing.T) {
 	m := testModel()
-	// Create a custom category, then h/l should be able to reach it.
+	// Create a custom group, then h/l should be able to reach it.
 	m = drive(m, keyRunes("C"), keyRunes("n"), keyRunes("Project A"), keyEnter)
 	// PR 100 is now project-a. Move selection back to it and press h repeatedly
 	// then l — it should traverse active..parked..project-a without error.

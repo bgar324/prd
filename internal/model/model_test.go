@@ -216,22 +216,6 @@ func TestCategoryDefaults(t *testing.T) {
 	}
 }
 
-func TestCategoryByKey(t *testing.T) {
-	customs := []Category{NewCategory("Project A")}
-	// built-in lookup
-	if c := CategoryByKey(customs, "waiting"); c != CatWaiting {
-		t.Fatalf("want waiting, got %v", c)
-	}
-	// custom lookup
-	if c := CategoryByKey(customs, "project-a"); c.Key != "project-a" || c.Title != "Project A" {
-		t.Fatalf("custom lookup failed: %+v", c)
-	}
-	// unknown falls back to active
-	if c := CategoryByKey(customs, "nope"); c != CatActive {
-		t.Fatalf("want active fallback, got %v", c)
-	}
-}
-
 func TestSlug(t *testing.T) {
 	cases := map[string]string{
 		"Project A":   "project-a",
@@ -249,10 +233,10 @@ func TestSlug(t *testing.T) {
 
 func TestNewCategory(t *testing.T) {
 	c := NewCategory("Project A")
-	if c.IsBuiltin() {
-		t.Fatal("custom should not be builtin")
+	if c.IsDefault() {
+		t.Fatal("custom should not be a default")
 	}
-	if !CatActive.IsBuiltin() {
-		t.Fatal("active should be builtin")
+	if !CatActive.IsDefault() {
+		t.Fatal("active should be a default")
 	}
 }

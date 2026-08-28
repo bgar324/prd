@@ -7,22 +7,97 @@ import (
 	"path/filepath"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 
 	"github.com/bgar324/prd/internal/model"
 )
 
-// repoState holds one repository's personal state: each tracked PR's category
-// key plus any user-defined custom categories (ordered).
+// repoState holds one repository's personal PR groups and their presentation.
 type repoState struct {
-	PRs     map[string]string `json:"prs"`               // PR number -> category key
-	Customs []model.Category  `json:"customs,omitempty"` // ordered custom categories
+	PRs     map[string]string `json:"prs"`               // PR number -> group key
+	Customs []model.Category  `json:"customs,omitempty"` // user-created groups
+	Order   []string          `json:"order,omitempty"`   // all visible group keys, in order
+	Titles  map[string]string `json:"titles,omitempty"`  // renamed default group titles
 }
 
 func (r *repoState) ensure() {
 	if r.PRs == nil {
 		r.PRs = map[string]string{}
 	}
+}
+
+func (r *repoState) categories() []model.Category {
+	base := model.DefaultCategories()
+	for i := range base {
+		if title := r.Titles[base[i].Key]; title != "" {
+			base[i].Title = title
+		}
+	}
+	base = append(base, r.Customs...)
+	if len(r.Order) == 0 {
+		return base
+	}
+	byKey := make(map[string]model.Category, len(base))
+	for _, c := range base {
+		byKey[c.Key] = c
+	}
+	out := make([]model.Category, 0, len(r.Order))
+	for _, key := range r.Order {
+		if c, ok := byKey[key]; ok {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func (r *repoState) ensureOrder() {
+	if len(r.Order) != 0 {
+		return
+	}
+	for _, c := range r.categories() {
+		r.Order = append(r.Order, c.Key)
+	}
+}
+
+func (r *repoState) definedKey(key string) bool {
+	for _, c := range model.DefaultCategories() {
+		if c.Key == key {
+			return true
+		}
+	}
+	for _, c := range r.Customs {
+		if c.Key == key {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *repoState) visibleKey(key string) bool {
+	if !r.definedKey(key) {
+		return false
+	}
+	if len(r.Order) == 0 {
+		return true
+	}
+	for _, visible := range r.Order {
+		if visible == key {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *repoState) firstVisibleKey() string {
+	if len(r.Order) != 0 {
+		for _, key := range r.Order {
+			if r.definedKey(key) {
+				return key
+			}
+		}
+	}
+	return model.CatActive.Key
 }
 
 // State is the persisted JSON document, keyed per repository so the same PR
@@ -35,7 +110,7 @@ type State struct {
 	mu   sync.Mutex
 }
 
-const stateVersion = 2
+const stateVersion = 3
 
 // Load reads state from path. A missing file yields empty state. A malformed
 // file yields empty state (with an error) rather than bricking the app. The
@@ -77,16 +152,20 @@ func Load(path string) (*State, error) {
 	}
 	for repo, raw := range repos {
 		rs := &repoState{PRs: map[string]string{}}
-		// Try the new {prs, customs} shape first.
+		// Try the current {prs, customs, order, titles} shape first.
 		var shaped struct {
 			PRs     map[string]string `json:"prs"`
 			Customs []model.Category  `json:"customs"`
+			Order   []string          `json:"order"`
+			Titles  map[string]string `json:"titles"`
 		}
 		if err := json.Unmarshal(raw, &shaped); err == nil && shaped.PRs != nil {
 			for k, v := range shaped.PRs {
 				rs.PRs[k] = normalizeKey(v)
 			}
 			rs.Customs = shaped.Customs
+			rs.Order = shaped.Order
+			rs.Titles = shaped.Titles
 		} else {
 			// Legacy v0.1: raw is {number -> key}.
 			var flat map[string]string
@@ -137,6 +216,8 @@ func (s *State) saveLocked() error {
 	type outRepo struct {
 		PRs     map[string]string `json:"prs"`
 		Customs []outCustom       `json:"customs,omitempty"`
+		Order   []string          `json:"order,omitempty"`
+		Titles  map[string]string `json:"titles,omitempty"`
 	}
 	out := struct {
 		Version int                `json:"version"`
@@ -145,7 +226,11 @@ func (s *State) saveLocked() error {
 
 	for repo, rs := range s.Repos {
 		rs.ensure()
-		row := outRepo{PRs: map[string]string{}}
+		row := outRepo{
+			PRs:    map[string]string{},
+			Order:  append([]string(nil), rs.Order...),
+			Titles: rs.Titles,
+		}
 		// sorted PR keys for stable output
 		keys := make([]string, 0, len(rs.PRs))
 		for k := range rs.PRs {
@@ -187,103 +272,196 @@ func (s *State) repo(repo string) *repoState {
 	return rs
 }
 
-// Categories returns the ordered list of categories for a repo: built-ins first,
-// then the user's custom ones.
+// Categories returns every visible group in the user's chosen order.
 func (s *State) Categories(repo string) []model.Category {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	rs, ok := s.Repos[repo]
-	out := append([]model.Category(nil), model.DefaultCategories()...)
-	if ok {
-		out = append(out, rs.Customs...)
+	if rs, ok := s.Repos[repo]; ok {
+		return rs.categories()
 	}
-	return out
+	return model.DefaultCategories()
 }
 
-// CategoryFor returns the saved category key for a PR (default "active").
+// CategoryFor returns a PR's group, falling back to the first visible group.
 func (s *State) CategoryFor(repo string, number int) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if rs, ok := s.Repos[repo]; ok {
-		if key, ok := rs.PRs[strconv.Itoa(number)]; ok && key != "" {
-			return key
-		}
+	rs, ok := s.Repos[repo]
+	if !ok {
+		return model.CatActive.Key
 	}
-	return model.CatActive.Key
+	key := rs.PRs[strconv.Itoa(number)]
+	if rs.visibleKey(key) {
+		return key
+	}
+	return rs.firstVisibleKey()
 }
 
-// SetCategory assigns a PR to a category key and persists.
+// SetCategory assigns a PR to a visible group and persists it.
 func (s *State) SetCategory(repo string, number int, key string) error {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	rs := s.repo(repo)
+	if !rs.visibleKey(key) {
+		return fmt.Errorf("unknown group: %s", key)
+	}
 	rs.PRs[strconv.Itoa(number)] = key
-	err := s.saveLocked()
-	s.mu.Unlock()
-	return err
+	return s.saveLocked()
 }
 
-// AddCustomCategory creates a custom category from a title. If an existing
-// custom category (or built-in) already has the derived key, it is returned
-// as-is (idempotent). Reserved built-in keys cannot be created.
-func (s *State) AddCustomCategory(repo, title string) (model.Category, error) {
-	c := model.NewCategory(title)
-	if c.IsBuiltin() {
-		return model.Category{}, fmt.Errorf("reserved category name: %s", title)
+// AddCategory creates a user group, or returns the group with the same title.
+func (s *State) AddCategory(repo, title string) (model.Category, error) {
+	title = strings.TrimSpace(title)
+	if title == "" {
+		return model.Category{}, fmt.Errorf("group name cannot be empty")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	rs := s.repo(repo)
-	for _, existing := range rs.Customs {
-		if existing.Key == c.Key {
+	for _, existing := range rs.categories() {
+		if strings.EqualFold(existing.Title, title) {
 			return existing, nil
 		}
 	}
+
+	c := model.NewCategory(title)
+	keyUsed := func(key string) bool {
+		for _, existing := range model.DefaultCategories() {
+			if existing.Key == key {
+				return true
+			}
+		}
+		for _, existing := range rs.Customs {
+			if existing.Key == key {
+				return true
+			}
+		}
+		return false
+	}
+	base := c.Key
+	for suffix := 2; keyUsed(c.Key); suffix++ {
+		c.Key = fmt.Sprintf("%s-%d", base, suffix)
+	}
 	rs.Customs = append(rs.Customs, c)
+	if len(rs.Order) != 0 {
+		rs.Order = append(rs.Order, c.Key)
+	}
 	if err := s.saveLocked(); err != nil {
 		return model.Category{}, err
 	}
 	return c, nil
 }
 
-// DeleteCustomCategory removes a custom category and reassigns every PR in it
-// back to active. Built-ins cannot be deleted.
-func (s *State) DeleteCustomCategory(repo, key string) error {
+// RenameCategory changes a group's title without changing its stable key.
+func (s *State) RenameCategory(repo, key, title string) error {
+	title = strings.TrimSpace(title)
+	if title == "" {
+		return fmt.Errorf("group name cannot be empty")
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	rs, ok := s.Repos[repo]
-	if !ok {
-		return nil
-	}
-	kept := rs.Customs[:0]
-	deleted := false
-	for _, c := range rs.Customs {
+	rs := s.repo(repo)
+	var target model.Category
+	for _, c := range rs.categories() {
 		if c.Key == key {
-			deleted = true
-			continue
+			target = c
+		} else if strings.EqualFold(c.Title, title) {
+			return fmt.Errorf("group already exists: %s", title)
 		}
-		kept = append(kept, c)
 	}
-	if !deleted {
-		return nil
+	if target.Key == "" {
+		return fmt.Errorf("unknown group: %s", key)
 	}
-	rs.Customs = kept
-	for n, k := range rs.PRs {
-		if k == key {
-			rs.PRs[n] = model.CatActive.Key
+	if target.IsDefault() {
+		if rs.Titles == nil {
+			rs.Titles = map[string]string{}
+		}
+		rs.Titles[key] = title
+	} else {
+		for i := range rs.Customs {
+			if rs.Customs[i].Key == key {
+				rs.Customs[i].Title = title
+				break
+			}
 		}
 	}
 	return s.saveLocked()
 }
 
-// CustomCategories returns just the user-defined custom categories for a repo.
-func (s *State) CustomCategories(repo string) []model.Category {
+// MoveCategory shifts a group by one position in the persisted order.
+func (s *State) MoveCategory(repo, key string, delta int) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rs := s.repo(repo)
+	rs.ensureOrder()
+	from := -1
+	for i, candidate := range rs.Order {
+		if candidate == key {
+			from = i
+			break
+		}
+	}
+	to := from + delta
+	if from < 0 {
+		return fmt.Errorf("unknown group: %s", key)
+	}
+	if to < 0 || to >= len(rs.Order) {
+		return nil
+	}
+	rs.Order[from], rs.Order[to] = rs.Order[to], rs.Order[from]
+	return s.saveLocked()
+}
+
+// DeleteCategory removes any group and moves its PRs to the first remaining one.
+func (s *State) DeleteCategory(repo, key string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	rs, ok := s.Repos[repo]
 	if !ok {
-		return nil
+		return fmt.Errorf("unknown group: %s", key)
 	}
-	return append([]model.Category(nil), rs.Customs...)
+	cats := rs.categories()
+	if len(cats) <= 1 {
+		return fmt.Errorf("at least one group is required")
+	}
+	index := -1
+	for i, c := range cats {
+		if c.Key == key {
+			index = i
+			break
+		}
+	}
+	if index < 0 {
+		return fmt.Errorf("unknown group: %s", key)
+	}
+	fallback := cats[0].Key
+	if index == 0 {
+		fallback = cats[1].Key
+	}
+
+	rs.ensureOrder()
+	for i, ordered := range rs.Order {
+		if ordered == key {
+			rs.Order = append(rs.Order[:i], rs.Order[i+1:]...)
+			break
+		}
+	}
+	if cats[index].IsDefault() {
+		delete(rs.Titles, key)
+	} else {
+		for i, c := range rs.Customs {
+			if c.Key == key {
+				rs.Customs = append(rs.Customs[:i], rs.Customs[i+1:]...)
+				break
+			}
+		}
+	}
+	for number, group := range rs.PRs {
+		if group == key {
+			rs.PRs[number] = fallback
+		}
+	}
+	return s.saveLocked()
 }
 
 // Cleanup drops saved categories for PRs that are no longer open.

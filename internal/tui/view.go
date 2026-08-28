@@ -111,11 +111,10 @@ func (m Model) renderMeta() string {
 
 // ---------- list ----------
 
-// renderListLines builds every line of the categorized PR list. Its layout
-// (blank-between-sections, header, two lines per item) must match
-// itemStartLine so the viewport math stays correct.
+// renderListLines builds the grouped PR list. Empty and collapsed groups keep
+// their headers so they remain understandable and manageable.
 func (m Model) renderListLines() []string {
-	if len(m.items) == 0 {
+	if len(m.prs) == 0 {
 		msg := "No open PRs found."
 		if m.filter.Active() {
 			msg = "No PRs match the filter."
@@ -126,26 +125,52 @@ func (m Model) renderListLines() []string {
 		}
 		return []string{metaStyle.Render("  " + msg)}
 	}
-	var lines []string
-	prevCat := ""
-	selIdx := m.curIdx()
-	for i, it := range m.items {
-		if it.cat != prevCat {
-			if prevCat != "" {
-				lines = append(lines, "")
-			}
-			lines = append(lines, sectStyle.Render(" "+m.catTitle(it.cat)))
-			prevCat = it.cat
+
+	counts := make(map[string]int)
+	matched := 0
+	for _, p := range m.prs {
+		if m.filter.Match(p) {
+			counts[m.categoryOf(p)]++
+			matched++
 		}
-		l1, l2 := m.renderRow(it.pr, i == selIdx)
-		lines = append(lines, l1, l2)
+	}
+	if matched == 0 {
+		return []string{metaStyle.Render("  No PRs match the filter.")}
+	}
+
+	var lines []string
+	itemIndex := 0
+	selected := m.curIdx()
+	for categoryIndex, cat := range m.categories() {
+		if categoryIndex > 0 {
+			lines = append(lines, "")
+		}
+		toggle := "▾"
+		if m.collapsed[cat.Key] {
+			toggle = "▸"
+		}
+		header := fmt.Sprintf(" %s %s (%d)", toggle, cat.Title, counts[cat.Key])
+		lines = append(lines, sectStyle.Render(header))
+		if m.collapsed[cat.Key] {
+			continue
+		}
+		for itemIndex < len(m.items) && m.items[itemIndex].cat == cat.Key {
+			it := m.items[itemIndex]
+			l1, l2 := m.renderRow(it.pr, itemIndex == selected)
+			lines = append(lines, l1, l2)
+			itemIndex++
+		}
 	}
 	return lines
 }
 
-// catTitle resolves a category key to its display title for the current repo.
 func (m Model) catTitle(key string) string {
-	return model.CategoryByKey(m.store.CustomCategories(m.repo.Key), key).Title
+	for _, c := range m.categories() {
+		if c.Key == key {
+			return c.Title
+		}
+	}
+	return key
 }
 
 func (m Model) renderRow(p model.PullRequest, selected bool) (string, string) {
@@ -229,9 +254,9 @@ func (m Model) renderFooter() string {
 			"  " + footStyle.Render("esc clear · enter done")
 	}
 	hints := []hint{
-		{"j/k", "move"}, {"1", "active"}, {"2", "waiting"}, {"3", "parked"},
-		{"h/l", "category"}, {"C", "categorize"}, {"enter", "open"}, {"c", "checks"}, {"v", "detail"},
-		{"r", "refresh"}, {"/", "filter"}, {"?", "help"}, {"q", "quit"},
+		{"j/k", "move"}, {"1-3", "group"}, {"h/l", "shift group"}, {"C", "groups"},
+		{"enter", "open"}, {"c", "checks"}, {"v", "detail"}, {"r", "refresh"},
+		{"/", "filter"}, {"?", "help"}, {"q", "quit"},
 	}
 	s := renderHints(hints, m.width)
 	return rule(m.width) + "\n" + s
@@ -340,10 +365,12 @@ func (m Model) renderHelp() string {
 		titleStyle.Render("PRD — HELP"),
 		"",
 		helpRow("j / k / ↑ / ↓", "move selection"),
-		helpRow("1 / 2 / 3", "set category: active / waiting / parked"),
-		helpRow("h / l / ← / →", "shift selected PR's category"),
-		helpRow("C", "categorize / create custom category (e.g. Project A)"),
-		helpRow("enter / o", "open PR in browser"),
+		helpRow("1 / 2 / 3", "assign to the first / second / third group"),
+		helpRow("h / l / ← / →", "shift selected PR to the adjacent group"),
+		helpRow("C", "assign and manage groups"),
+		helpRow("space / r / x", "collapse / rename / delete focused group"),
+		helpRow("J / K", "move focused group down / up"),
+		helpRow("n", "create a group"),
 		helpRow("c", "detailed checks view"),
 		helpRow("v", "PR detail panel"),
 		helpRow("y", "copy PR URL"),
@@ -402,34 +429,66 @@ func (m Model) renderConfirm() string {
 }
 
 func (m Model) renderPicker() string {
-	title := titleStyle.Render(fmt.Sprintf("CATEGORIZE — #%d", m.picker.number))
-	rows := []string{title, ""}
-	priselected := m.picker.sel
+	title := "GROUPS"
+	if m.picker.number != 0 {
+		title = fmt.Sprintf("GROUPS — ASSIGN #%d", m.picker.number)
+	}
+	rows := []string{titleStyle.Render(title), ""}
+	counts := make(map[string]int)
+	for _, p := range m.prs {
+		counts[m.categoryOf(p)]++
+	}
 	rowsList := m.pickerRows()
 	for i, r := range rowsList {
 		marker := "  "
-		if i == priselected {
+		if i == m.picker.sel {
 			marker = selGlyph.Render("❯")
 		}
 		var label string
 		if r.newCat {
-			label = keyStyle.Render("+ new category")
+			label = keyStyle.Render("+ new group")
 		} else {
-			label = lipgloss.NewStyle().Foreground(lipgloss.Color(cText)).Render(r.cat.Title)
+			toggle := "▾"
+			if m.collapsed[r.cat.Key] {
+				toggle = "▸"
+			}
+			label = keyStyle.Render(toggle) + " " +
+				lipgloss.NewStyle().Foreground(lipgloss.Color(cText)).Render(r.cat.Title) +
+				hintDim.Render(fmt.Sprintf(" (%d)", counts[r.cat.Key]))
 			if r.current {
 				label += " " + okStyle.Render("(current)")
-			}
-			if !r.cat.IsBuiltin() {
-				label += " " + hintDim.Render("· custom")
 			}
 		}
 		rows = append(rows, marker+" "+label)
 	}
-	if m.picker.naming {
+
+	switch {
+	case m.picker.deleteKey != "":
+		target, fallback := m.catTitle(m.picker.deleteKey), ""
+		for _, c := range m.categories() {
+			if c.Key != m.picker.deleteKey {
+				fallback = c.Title
+				break
+			}
+		}
+		rows = append(rows, "",
+			warnStyle.Render("  Delete "+target+"?"),
+			footStyle.Render("  its PRs move to "+fallback+" · y/enter confirm · n/esc cancel"))
+	case m.picker.editing:
+		action := "create"
+		if m.picker.renameKey != "" {
+			action = "rename"
+		}
 		rows = append(rows, "", "  "+keyStyle.Render("name:")+" "+m.picker.input.View())
-		rows = append(rows, footStyle.Render("  enter create+assign · esc back"))
-	} else {
-		rows = append(rows, "", footStyle.Render("  j/k move · enter assign · n new · x delete custom · esc cancel"))
+		rows = append(rows, footStyle.Render("  enter "+action+" · esc back"))
+	default:
+		assign := ""
+		if m.picker.number != 0 {
+			assign = " · enter assign"
+		}
+		rows = append(rows, "",
+			footStyle.Render("  j/k select · J/K move · space collapse"+assign),
+			footStyle.Render("  r rename · n new · x delete · esc close"))
 	}
 	if m.picker.err != "" {
 		rows = append(rows, "", errStyle.Render("  "+m.picker.err))
